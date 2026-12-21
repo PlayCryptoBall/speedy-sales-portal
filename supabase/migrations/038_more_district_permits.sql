@@ -1,0 +1,61 @@
+-- Statewide coverage, part 3: the other water management districts' stormwater (ERP) applications as Early signals.
+-- South Florida WMD (16 counties: Miami-Dade, Broward, Palm Beach, Lee, Collier, Martin, St. Lucie and more) records no county,
+-- so each application is placed in a county from its map location. Suwannee River and Northwest Florida WMD share the
+-- St. Johns River schema. Southwest Florida WMD's GIS server was down when checked; it stays on the coverage list.
+
+insert into public.sources (id, name, url, kind, category, method, geography, project_types, counties, coverage, schedule_note, access_notes, config) values
+ ('sfwmd_erp', 'South Florida WMD site permits (pending stormwater ERP applications)', 'https://services1.arcgis.com/sDAPyc2rGRn7vf9B/arcgis/rest/services/Pending_Environmental_Resource_Applications/FeatureServer/14',
+  'automated', 'Early signals', 'Water management district open data (ArcGIS)', 'South Florida Water Management District: southeast and southwest Florida and the Kissimmee basin',
+  'New and major-modification ERP applications (individual, general and conceptual) with land use, applicant and the consultant contact',
+  array['Miami-Dade','Broward','Palm Beach','Monroe','Martin','St. Lucie','Okeechobee','Glades','Hendry','Lee','Collier','Charlotte','Highlands','Polk','Osceola','Orange'],
+  'Applications received in the last 45 days that are still pending (withdrawn and returned ones are left out). Commercial, industrial, institutional and public works sites go to the pool; homes and farms stay on Early signals.',
+  'Daily with the morning collection.', 'SFWMD open data, public, no login. Updated daily. The address in this layer is the applicant''s mailing address, so the county comes from the site outline.',
+  '{"adapter":"arcgis","mode":"early_signal","stage":"design","signal_type":"site_plan","agency":"South Florida WMD","county_from_point":true,
+    "layer":"https://services1.arcgis.com/sDAPyc2rGRn7vf9B/arcgis/rest/services/Pending_Environmental_Resource_Applications/FeatureServer/14",
+    "jurisdiction":"South Florida Water Management District","county":"Palm Beach","prefix":"sfw","date_field":"AppReceivedDate",
+    "where":"PermitFamily = ''ERP'' AND PermitSubFamilyDesc IN (''Individual'',''General Permit'',''Conceptual Approval'') AND AppTypeDesc IN (''New'',''Major Modification'') AND AppStatus NOT LIKE ''%Withdrawn%'' AND AppStatus NOT LIKE ''%Returned%''",
+    "fields":{"number":"APP_NO","group":["PERMIT_NO","APP_NO"],"project":"PROJECT_NAME","use":"LandUse","type":["PermitSubFamilyDesc","AppTypeDesc"],"owner":"ApplicantName",
+      "applicant":"FullNameOrCompany","status":"AppStatus","applied":"AppReceivedDate","issued":"IssueDate","acres":"ProjectAcres","county":"__county"},
+    "lookback_days":45,"max_pages":2,"max_new_per_run":80,"expect_new_days":7}'),
+ ('srwmd_erp', 'Suwannee River WMD site permits (pending stormwater ERP applications)', 'https://permitting.sjrwmd.com/arcgis02/rest/services/SRWMD/EPermit_ERP/MapServer/1',
+  'automated', 'Early signals', 'Water management district GIS service (ArcGIS)', 'Suwannee River Water Management District: north-central Florida',
+  'Pending ERP applications for site development with owner, applicant and county',
+  array['Alachua','Bradford','Columbia','Dixie','Gilchrist','Hamilton','Jefferson','Lafayette','Levy','Madison','Suwannee','Taylor','Union','Baker','Putnam'],
+  'Applications received in the last 60 days that are still pending. Commercial, institutional and public works sites go to the pool.',
+  'Daily with the morning collection.', 'SRWMD e-permitting GIS (hosted by SJRWMD), public, no login.',
+  '{"adapter":"arcgis","mode":"early_signal","stage":"design","signal_type":"site_plan","agency":"Suwannee River WMD","paging":false,
+    "layer":"https://permitting.sjrwmd.com/arcgis02/rest/services/SRWMD/EPermit_ERP/MapServer/1",
+    "jurisdiction":"Suwannee River Water Management District","county":"Columbia","prefix":"srw","date_field":"RECV_DT",
+    "where":"RULE_TYPE_DESC LIKE ''ERP%'' AND RULE_TYPE_DESC NOT LIKE ''%Determination%'' AND RULE_TYPE_DESC NOT LIKE ''%Exemption%''",
+    "fields":{"number":"DTL_APP_NO","group":"OFFCL_PRMT_ID","project":"PRMT_PROJ_NM","description":"SITE_NM","type":["RULE_TYPE_DESC","SEQ_TYPE"],"owner":"OWNER","applicant":"APPLICANT",
+      "county":"COUNTY","status":"PRMT_STTS","applied":"RECV_DT","issued":"PRMT_DECISION_DT","link":"LINK","acres":"PROJ_ACRES","use":"PROJ_USE_TYPE"},
+    "lookback_days":60,"max_new_per_run":40,"expect_new_days":21}'),
+ ('nwfwmd_erp', 'Northwest Florida WMD site permits (stormwater ERP permits)', 'https://permitting.sjrwmd.com/arcgis02/rest/services/NWFWMD/EPermit_ERP/MapServer/0',
+  'automated', 'Early signals', 'Water management district GIS service (ArcGIS)', 'Northwest Florida Water Management District: the Panhandle',
+  'ERP permits received in the window and already issued, with owner, applicant and county',
+  array['Escambia','Santa Rosa','Okaloosa','Walton','Holmes','Washington','Bay','Jackson','Calhoun','Gulf','Liberty','Franklin','Gadsden','Leon','Wakulla','Jefferson'],
+  'Permits received in the last 60 days. This layer only lists permits once issued, so these arrive a little later than in the other districts.',
+  'Daily with the morning collection.', 'NWFWMD e-permitting GIS (hosted by SJRWMD), public, no login. No record link in the layer; the record page is the layer query.',
+  '{"adapter":"arcgis","mode":"early_signal","stage":"design","signal_type":"site_plan","agency":"Northwest Florida WMD","paging":false,
+    "layer":"https://permitting.sjrwmd.com/arcgis02/rest/services/NWFWMD/EPermit_ERP/MapServer/0",
+    "jurisdiction":"Northwest Florida Water Management District","county":"Leon","prefix":"nwf","date_field":"RECV_DT",
+    "where":"RULE_TYPE_DESC LIKE ''ERP%'' AND RULE_TYPE_DESC NOT LIKE ''%Determination%'' AND RULE_TYPE_DESC NOT LIKE ''%Exemption%''",
+    "link":"{layer}/query?where=CUR_PRMT_ID%3D{number}&outFields=*&returnGeometry=false&f=html",
+    "fields":{"number":"CUR_PRMT_ID","group":"OFFCL_PRMT_ID","project":"PRMT_PROJ_NM","description":"SITE_NM","type":["RULE_TYPE_DESC","SEQ_TYPE"],"owner":"OWNER","applicant":"APPLICANT",
+      "county":"COUNTY","status":"PRMT_STTS","applied":"RECV_DT","issued":"PRMT_DECISION_DT","acres":"PROJ_ACRES","use":"PROJ_USE_TYPE"},
+    "lookback_days":60,"max_new_per_run":40,"expect_new_days":30}')
+on conflict (id) do update set name = excluded.name, url = excluded.url, category = excluded.category, method = excluded.method, geography = excluded.geography,
+  project_types = excluded.project_types, counties = excluded.counties, coverage = excluded.coverage, access_notes = excluded.access_notes,
+  schedule_note = excluded.schedule_note, config = public.sources.config || excluded.config;
+
+insert into public.coverage_registry (county, jurisdiction, data_type, source_id, url, method, scope_note, restrictions, status, business_value, checked_at) values
+ ('Multiple', 'South Florida Water Management District (16 counties)', 'planning', 'sfwmd_erp', 'https://services1.arcgis.com/sDAPyc2rGRn7vf9B/arcgis/rest/services/Pending_Environmental_Resource_Applications/FeatureServer/14',
+  'Water management district open data (ArcGIS)', 'Pending ERP applications with land use, applicant and consultant; county from the site outline', 'No valuation; the address is the applicant''s mailing address', null, 0, '2026-12-21'),
+ ('Multiple', 'Suwannee River Water Management District (15 counties)', 'planning', 'srwmd_erp', 'https://permitting.sjrwmd.com/arcgis02/rest/services/SRWMD/EPermit_ERP/MapServer/1',
+  'Water management district GIS service (ArcGIS)', 'Pending ERP applications with owner, applicant and county', 'Small volume', null, 0, '2026-12-21'),
+ ('Multiple', 'Northwest Florida Water Management District (16 counties)', 'planning', 'nwfwmd_erp', 'https://permitting.sjrwmd.com/arcgis02/rest/services/NWFWMD/EPermit_ERP/MapServer/0',
+  'Water management district GIS service (ArcGIS)', 'Issued ERP permits with owner, applicant and county', 'Listed only once issued', null, 0, '2026-12-21'),
+ ('Multiple', 'Southwest Florida Water Management District (16 counties)', 'planning', null, 'https://www45.swfwmd.state.fl.us/arcgis12/rest/services/OpenData/Regulatory/MapServer/10',
+  'District GIS server', 'ERP permits for Tampa Bay and southwest Florida (pending layer at www25.../prjFLPermitPortal/EPermitERP/MapServer/1)', 'Both district GIS servers answered "could not access any server machines" on 2026-12-20 and 2026-12-21; retry later', 'Not yet integrated', 90, '2026-12-21')
+on conflict (county, jurisdiction, data_type) do update set source_id = excluded.source_id, url = excluded.url, method = excluded.method, scope_note = excluded.scope_note,
+  restrictions = excluded.restrictions, status = excluded.status, business_value = excluded.business_value, checked_at = excluded.checked_at;
