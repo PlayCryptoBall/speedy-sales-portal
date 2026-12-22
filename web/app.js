@@ -19,7 +19,8 @@
         <div class="alert error hidden" role="alert" id="si_err"></div>
         <button class="btn primary block" type="submit">Sign in</button>
       </form>
-      <div class="foot">${P.cfg.selfServiceReset ? '<button class="linkbtn" data-act="forgot">Forgot your password?</button>' : 'Forgot your password? Ask your manager for a reset link.'}<br>New here? Your manager sends you a one-time link to set your password.</div>`);
+      <div class="foot">${P.cfg.selfServiceReset ? '<button class="linkbtn" data-act="forgot">Forgot your password?</button>' : 'Forgot your password? Ask your manager for a reset link.'}<br>New here? Your manager sends you a one-time link to set your password.</div>
+      <div style="margin-top:14px">${P.installBtn('btn block')}</div>`);
     document.getElementById('si').onsubmit = async (e) => {
       e.preventDefault();
       const f = new FormData(e.target), btn = e.target.querySelector('button'), err = document.getElementById('si_err');

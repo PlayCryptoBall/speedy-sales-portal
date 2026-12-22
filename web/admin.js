@@ -773,7 +773,7 @@
           <p class="small faint" style="margin:6px 0 12px">Refresh failures and the 6 AM data alert always reach managers.</p>
           <button class="btn primary" data-act="savePrefs">Save preferences</button></section>
         <section class="card card-pad"><div class="sec-head"><h2>Sign-in</h2></div>
-          <div class="row"><button class="btn" data-act="changePw">Change password</button><button class="btn danger" data-act="signOut">${P.icon('logout')}Sign out</button></div></section>
+          <div class="row"><button class="btn" data-act="changePw">Change password</button>${P.installBtn()}<button class="btn danger" data-act="signOut">${P.icon('logout')}Sign out</button></div></section>
       </div>`;
   };
   P.act.savePrefs = (el) => P.busy(el, async () => {

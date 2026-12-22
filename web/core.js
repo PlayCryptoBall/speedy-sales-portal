@@ -150,6 +150,7 @@
     right: '<path d="m9 6 6 6-6 6"/>',
     down: '<path d="m6 9 6 6 6-6"/>',
     refresh: '<path d="M20 11a8 8 0 0 0-14.6-4.5L3.5 9M4 13a8 8 0 0 0 14.6 4.5l1.9-2.5M3.5 4.5V9H8M20.5 19.5V15H16"/>',
+    home: '<path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1Z"/>',
     logout: '<path d="M15 4h3.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H15M10 16.5 14.5 12 10 7.5M14.5 12H4"/>',
     note: '<path d="M4 20h4L19 9l-4-4L4 16v4Z"/><path d="m13.5 6.5 4 4"/>',
     sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
@@ -165,6 +166,35 @@
   };
   P.prioTag = (p) => p ? `<span class="tag ${p.toLowerCase()}">${esc(p)}</span>` : '';   // print view
   P.icon = (k, cls = '') => `<svg class="ico ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k] || ''}</svg>`;
+
+  // ---- Add to Home Screen. Android and desktop Chrome/Edge get the browser's own install prompt;
+  // iPhone and iPad have no install prompt, so the button shows the two taps instead.
+  let installEvt = null;
+  addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; });
+  addEventListener('appinstalled', () => { installEvt = null; document.querySelectorAll('[data-act="installApp"]').forEach(b => b.remove()); });
+  P.installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  P.installBtn = (cls = 'btn') => P.installed() ? '' : `<button type="button" class="${cls}" data-act="installApp">${P.icon('home')}Add to Home Screen</button>`;
+  P.act.installApp = async () => {
+    if (installEvt) { const e = installEvt; installEvt = null; e.prompt(); await e.userChoice.catch(() => null); return; }
+    const ua = navigator.userAgent;
+    const ios = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const steps = ios ? [
+      'Open this page in <b>Safari</b> (Chrome on iPhone works too).',
+      'Tap the <b>Share</b> button: the square with an arrow pointing up. In Safari it is in the bottom bar, or inside the <b>•••</b> menu next to the address. In Chrome it is at the top right of the address bar.',
+      'Scroll down, tap <b>Add to Home Screen</b>, then tap <b>Add</b>.',
+    ] : /Android/.test(ua) ? [
+      'Open this page in <b>Chrome</b>.',
+      'Tap the <b>⋮</b> menu at the top right.',
+      'Tap <b>Add to Home screen</b> (or <b>Install app</b>), then <b>Install</b>.',
+    ] : [
+      'Use <b>Chrome</b> or <b>Edge</b>.',
+      'Click the install icon at the right end of the address bar, or open the <b>⋮</b> menu and choose <b>Cast, save and share → Install page as app</b>.',
+      'On your phone, open the same address and use the steps shown there.',
+    ];
+    await P.dialog({ title: 'Add CutCore to your home screen', ok: '', cancel: 'Done',
+      body: `<ol style="margin:0 0 8px;padding-left:20px;display:grid;gap:10px;line-height:1.45">${steps.map(t => `<li>${t}</li>`).join('')}</ol>
+        <p class="small faint" style="margin:0">It opens full screen like an app, with the CutCore icon. Address: ${esc(location.origin + location.pathname)}</p>` });
+  };
 
   // ---------------------------------------------------------------- small UI pieces
   P.ui = {

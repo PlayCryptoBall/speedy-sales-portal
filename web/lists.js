@@ -605,6 +605,7 @@
       ${groups.map(([g, items]) => `<section class="section"><div class="sec-head"><h2>${esc(g)}</h2></div><div class="list">${items.map(([k, label, icon]) => `<a class="mini" href="#/${k}" style="grid-template-columns:auto 1fr auto;text-decoration:none;color:inherit">${P.icon(icon)}<div class="t">${esc(label)}</div>${P.icon('right', 'sm')}</a>`).join('')}</div></section>`).join('')}
       <section class="section"><div class="sec-head"><h2>Account</h2></div><div class="list">
         <a class="mini" href="#/me" style="grid-template-columns:auto 1fr auto;text-decoration:none;color:inherit">${P.icon('account')}<div class="t">My account</div>${P.icon('right', 'sm')}</a>
+        ${P.installed() ? '' : `<button class="mini" data-act="installApp" style="grid-template-columns:auto 1fr;width:100%;border:0;border-top:1px solid var(--line);background:none;text-align:left;font:inherit">${P.icon('home')}<div class="t">Add to Home Screen</div></button>`}
         <button class="mini" data-act="signOut" style="grid-template-columns:auto 1fr;width:100%;border:0;border-top:1px solid var(--line);background:none;text-align:left;font:inherit">${P.icon('logout')}<div class="t">Sign out</div></button></div></section>`;
   };
 })();
