@@ -921,6 +921,11 @@ await test('Source health: a quiet source is judged against its normal pace; zer
   const h = Object.fromEntries(cov.sources.map(x => [x.id, x]));
   assert.equal(h.orlando_permits.status, 'Stale', 'permits normally arrive within days: ' + h.orlando_permits.why);
   assert.equal(h.fdot_lettings.status, 'Degraded', 'a successful run that read nothing is suspicious: ' + h.fdot_lettings.why);
+  // a check that read its listing but had nothing to match (FDOT bid tabulations) is not flagged
+  await admin.query(`update sources set last_run_at = now(), last_success_at = now(), last_status = 'success', enabled = true where id = 'fdot_bidtabs'`);
+  await admin.query(`insert into refresh_runs (source_id, trigger, status, started_at, finished_at, examined, fetched, discovered) values ('fdot_bidtabs', 'test', 'success', now(), now(), 0, 1, 0)`);
+  const bt = (await m.rpc('coverage_status')).sources.find(x => x.id === 'fdot_bidtabs');
+  assert.equal(bt.status, 'Healthy', bt.why);
   assert.ok(h.orlando_permits.last_new && h.orlando_permits.last_attempt && h.orlando_permits.last_success);
   assert.equal(cov.counties.length, 67);
   const orange = cov.counties.find(c => c.county === 'Orange'), lake = cov.counties.find(c => c.county === 'Lake');
