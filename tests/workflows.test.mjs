@@ -632,9 +632,9 @@ await test('Morning schedule (Eastern time): collect once, retry failures, snaps
   assert.deepEqual((await tick('2026-11-12 04:17-05')).ran, ['morning']);
   const queued = async () => (await admin.query(`select source_id from private.refresh_queue order by source_id`)).rows.map(r => r.source_id);
   assert.deepEqual(await queued(), auto, 'every source waits in the queue');
-  assert.equal((await calls()).length, 2, 'two start at once, not all of them');
+  assert.equal((await calls()).length, 3, 'a batch of three starts, not all of them');
   assert.deepEqual((await tick('2026-11-12 04:22-05')).ran, [], 'a second tick does not start the cycle again');
-  assert.equal((await calls()).length, 4, 'the next two start (the first two never reported back and wait their turn again)');
+  assert.equal((await calls()).length, 6, 'the next batch starts (the first never reported back and waits its turn again)');
   await admin.query(`delete from private.refresh_queue`);   // the queue works through the list
   // the runs finish: all succeed except permits
   const snap = (await admin.query(`select started_at from morning_snapshots where day = '2026-11-12'`)).rows[0];
@@ -690,60 +690,53 @@ await test('Missed morning step: the 5:15 check starts the collection itself; no
   assert.equal((await admin.query(`select status from morning_snapshots where day = '2026-11-21'`)).rows[0].status, 'ready');
 });
 
-await test('Refresh queue: two at a time, failures retried, dead runs closed, heavy sources alone, snapshot catches up', async () => {
+await test('Refresh queue: batches on a fresh worker, failures retried, dead runs closed, heavy sources alone, snapshot catches up', async () => {
   await admin.query(`delete from private.refresh_queue; delete from private.test_refresh_calls; update refresh_runs set status = 'success', finished_at = coalesce(finished_at, started_at) where status = 'running'`);
   const T0 = Date.now() + 3600e3, at = (sec) => new Date(T0 + sec * 1000).toISOString();
   const dispatch = async (sec) => (await admin.query(`select private.dispatch_refresh($1::timestamptz) r`, [at(sec)])).rows[0].r;
-  const calls = async () => (await admin.query(`select source from private.test_refresh_calls order by id`)).rows.map(r => r.source);
   const qrow = async (id) => (await admin.query(`select * from private.refresh_queue where source_id = $1`, [id])).rows[0];
-  const runAt = (src, startSec, status, endSec, error = null) => admin.query(`insert into refresh_runs (source_id, trigger, started_at, status, finished_at, error) values ($1, 'schedule', $2, $3, $4, $5) returning id`,
+  const runAt = (src, startSec, status, endSec, error = null) => admin.query(`insert into refresh_runs (source_id, trigger, started_at, status, finished_at, error) values ($1, 'schedule', $2, $3, $4, $5)`,
     [src, at(startSec), status, endSec == null ? null : at(endSec), error]);
   const five = ['alachua_permits', 'bocaraton_permits', 'capecoral_permits', 'swfwmd_erp', 'delray_permits'];
   assert.equal((await admin.query(`select private.enqueue_refresh($1, 'test', $2::timestamptz) n`, [five, at(0)])).rows[0].n, 5);
   assert.equal((await admin.query(`select private.enqueue_refresh($1, 'test', $2::timestamptz) n`, [five, at(0)])).rows[0].n, 0, 'already queued: not added twice');
   assert.equal((await admin.query(`select private.enqueue_refresh(array['tampa_permits','legacy_import'], 'test') n`)).rows[0].n, 0, 'turned-off and manual sources are never queued');
   let d = await dispatch(1);
-  assert.deepEqual(d.started, ['alachua_permits', 'bocaraton_permits']); assert.equal(d.waiting, 3);
-  d = await dispatch(20);
-  assert.deepEqual(d.started, [], 'nothing new while two are in flight');
-  // alachua finishes; bocaraton fails and goes to the back of the line
-  await runAt('alachua_permits', 3, 'success', 15); await runAt('bocaraton_permits', 3, 'failed', 16, 'HTTP 503');
+  assert.deepEqual(d.started, ['alachua_permits', 'bocaraton_permits', 'capecoral_permits'], 'a batch of three'); assert.equal(d.waiting, 2);
+  assert.deepEqual((await dispatch(20)).started, [], 'nothing new while the batch runs');
+  // alachua finishes, bocaraton fails, capecoral dies without reporting back (worker stopped)
+  await runAt('alachua_permits', 3, 'success', 15); await runAt('bocaraton_permits', 3, 'failed', 16, 'HTTP 503'); await runAt('capecoral_permits', 3, 'running', null);
   d = await dispatch(30);
-  assert.deepEqual(d.started, ['capecoral_permits', 'delray_permits'], 'the heavy source is skipped while others run');
+  assert.deepEqual(d.started, [], 'the next batch waits for the whole batch, so it gets a fresh worker');
   assert.equal(await qrow('alachua_permits'), undefined, 'a finished source leaves the queue');
   assert.equal((await qrow('bocaraton_permits')).dispatched_at, null, 'a failed source waits again');
-  // capecoral dies without reporting back (CPU limit): closed after the timeout and retried
-  await runAt('capecoral_permits', 31, 'running', null);
-  await runAt('delray_permits', 31, 'success', 40);
-  d = await dispatch(45);
-  assert.deepEqual(d.started, ['bocaraton_permits'], 'the retry starts; the heavy source still waits');
-  d = await dispatch(31 + 241);
-  assert.equal(d.reaped, 1, 'the dead run is closed');
+  d = await dispatch(244);
+  assert.equal(d.reaped, 1, 'the dead run is closed after the timeout');
   const dead = (await admin.query(`select status, error from refresh_runs where source_id = 'capecoral_permits' order by id desc limit 1`)).rows[0];
   assert.equal(dead.status, 'failed'); assert.match(dead.error, /Stopped before finishing/);
   assert.equal((await admin.query(`select last_status from sources where id = 'capecoral_permits'`)).rows[0].last_status, 'failed');
-  // bocaraton's second request was lost (no run within 3 minutes): both go again; the heavy source waits for a quiet server
-  assert.deepEqual(d.started, ['bocaraton_permits', 'capecoral_permits']);
-  assert.equal((await qrow('bocaraton_permits')).attempts, 3);
-  await admin.query(`delete from private.refresh_queue where source_id <> 'swfwmd_erp'`);
-  // the heavy source starts only on an idle server: nothing running and nothing finished in the last 90 seconds
-  await runAt('alachua_permits', 300, 'success', 320);
-  d = await dispatch(330);
-  assert.deepEqual(d.started, [], 'a run finished 10 seconds ago: wait for a fresh worker');
-  d = await dispatch(420);
-  assert.deepEqual(d.started, ['swfwmd_erp']);
-  await admin.query(`select private.enqueue_refresh(array['alachua_permits'], 'test', $1::timestamptz)`, [at(421)]);
-  d = await dispatch(425);
-  assert.deepEqual(d.started, [], 'nothing joins a heavy source');
-  // out of attempts after the server keeps stopping it: managers hear about it once
+  assert.deepEqual(d.started, ['delray_permits', 'bocaraton_permits', 'capecoral_permits'], 'retries join the next batch; the heavy source waits for the front');
+  await runAt('delray_permits', 245, 'success', 258); await runAt('bocaraton_permits', 245, 'success', 259); await runAt('capecoral_permits', 245, 'success', 262);
+  assert.deepEqual((await dispatch(264)).started, [], 'a run finished 2 seconds ago: wait for that worker to shut down');
+  assert.equal((await admin.query(`select count(*)::int n from private.refresh_queue where dispatched_at is not null`)).rows[0].n, 0, 'the batch is settled');
+  assert.deepEqual((await dispatch(270)).started, ['swfwmd_erp'], 'the heavy source goes alone');
+  await admin.query(`select private.enqueue_refresh(array['alachua_permits'], 'test', $1::timestamptz)`, [at(271)]);
+  assert.deepEqual((await dispatch(275)).started, [], 'nothing joins a heavy source');
+  // out of tries after the server keeps stopping it: managers hear about it once
   await admin.query(`update private.refresh_queue set attempts = 3 where source_id = 'swfwmd_erp'`);
-  await runAt('swfwmd_erp', 421, 'running', null);
-  d = await dispatch(421 + 300);
+  await runAt('swfwmd_erp', 271, 'running', null);
+  d = await dispatch(515);
   assert.equal(await qrow('swfwmd_erp'), undefined, 'given up after three tries');
-  const n = (await admin.query(`select count(*)::int n from notifications where kind = 'refresh_failed' and title like '%Southwest Florida%'`)).rows[0].n;
-  assert.ok(n >= 1, 'managers are told');
+  assert.ok((await admin.query(`select count(*)::int n from notifications where kind = 'refresh_failed' and title like '%Southwest Florida%'`)).rows[0].n >= 1, 'managers are told');
+  assert.deepEqual(d.started, ['alachua_permits']);
+  // a request that never starts a run (lost) is sent again after three minutes
+  d = await dispatch(515 + 181);
+  assert.deepEqual(d.started, ['alachua_permits']); assert.equal((await qrow('alachua_permits')).attempts, 2);
+  // the function landed in a worker with too little time left: back in line without using a try
+  await svc.rpc('refresh_defer', { p_source: 'alachua_permits' });
+  assert.equal((await qrow('alachua_permits')).dispatched_at, null); assert.equal((await qrow('alachua_permits')).attempts, 1);
   // the queue empties: a morning snapshot taken earlier now counts the late successes
-  await admin.query(`delete from private.refresh_queue; delete from private.test_refresh_calls`);
+  await admin.query(`delete from private.refresh_queue`); await admin.query(`delete from private.test_refresh_calls`);
   const day = new Date(T0 + 900e3).toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
   await admin.query(`delete from morning_snapshots where day = $1`, [day]); await admin.query(`delete from private.scheduler_steps where day = $1`, [day]);
   await admin.query(`insert into morning_snapshots (day, started_at, status, summary) values ($1, $2, 'partial', '{"sources_ok": 1, "sources_total": 58}')`, [day, at(-60)]);
@@ -752,12 +745,12 @@ await test('Refresh queue: two at a time, failures retried, dead runs closed, he
   const sn = (await admin.query(`select status, summary, verified_at from morning_snapshots where day = $1`, [day])).rows[0];
   const nAuto = (await admin.query(`select count(*)::int n from sources where kind = 'automated' and enabled`)).rows[0].n;
   assert.equal(sn.summary.sources_total, nAuto, 'snapshot recounted against every source');
-  assert.ok(sn.verified_at && ['partial', 'failed'].includes(sn.status) && sn.summary.sources_ok >= 1);
+  assert.ok(sn.verified_at && ['partial', 'failed'].includes(sn.status) && sn.summary.sources_ok >= 4);
   // managers can see the queue and queue everything; salespeople cannot
   assert.equal((await m.rpc('refresh_queue_status', {})).waiting, 0);
   const qa = await m.rpc('queue_refresh_all', {});
   assert.ok(qa.queued > 40, 'every automated source queued');
-  assert.equal((await calls()).length, 2, 'and two started');
+  assert.equal((await admin.query(`select count(*)::int n from private.test_refresh_calls`)).rows[0].n, 3, 'and the first batch started');
   await b.fails('queue_refresh_all', {}, /.+/);
   await admin.query(`delete from private.refresh_queue`); await admin.query(`delete from morning_snapshots where day = $1`, [day]); await admin.query(`delete from private.scheduler_steps where day = $1`, [day]);
 });

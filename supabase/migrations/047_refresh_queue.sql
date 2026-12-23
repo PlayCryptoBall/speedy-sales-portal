@@ -1,11 +1,13 @@
 -- Refresh queue. The morning collection used to start every source at the same moment. The server ran all of them in
 -- one worker, that worker hit its CPU limit after 11 seconds, and every run still in progress died without a trace
--- (left "running", so nothing retried it). Now sources wait in a queue and start two at a time; heavy ones start
--- alone on an idle server. Runs that die are found and retried, and the morning snapshot counts late successes.
+-- (left "running", so nothing retried it). A worker also lives at most 150 seconds from its start, so a run that joins a
+-- busy worker inherits its clock and can be cut off. Now sources wait in a queue and go out in small batches, each
+-- batch only once the last one is done, so every batch gets a fresh worker; heavy sources go alone. Runs that die are
+-- found and retried, and the morning snapshot counts late successes.
 
 -- ---------------------------------------------------------------- settings
 update public.settings set value = value || jsonb_build_object(
-    'max_parallel', coalesce((value->>'max_parallel')::int, 2),
+    'max_parallel', coalesce((value->>'max_parallel')::int, 3),
     'run_timeout_s', coalesce((value->>'run_timeout_s')::int, 240),
     'max_attempts', coalesce((value->>'max_attempts')::int, 3))
  where key = 'refresh_schedule';
@@ -84,16 +86,17 @@ begin
   where day = d;
 end $$;
 
--- start the next sources: at most max_parallel at once; a solo source only on an idle server
+-- start the next batch once the server is idle (nothing in flight or running, last run finished 5+ seconds ago, so the
+-- old worker has shut down and the batch gets a fresh one): up to max_parallel sources, or one heavy source alone
 create or replace function private.dispatch_refresh(p_now timestamptz default now()) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
-  cfg jsonb; v_max int; v_attempts int; q record; r public.refresh_runs; n_inflight int; v_solo_busy boolean;
+  cfg jsonb; v_max int; v_attempts int; q record; r public.refresh_runs; n_inflight int; v_idle boolean;
   started text[] := '{}'; n_reaped int;
 begin
   if not pg_try_advisory_xact_lock(hashtext('refresh_dispatch')) then return jsonb_build_object('skipped', 'busy'); end if;
   select value into cfg from public.settings where key = 'refresh_schedule';
-  v_max := greatest(1, least(4, coalesce((cfg->>'max_parallel')::int, 2)));
+  v_max := greatest(1, least(5, coalesce((cfg->>'max_parallel')::int, 3)));
   v_attempts := greatest(1, least(5, coalesce((cfg->>'max_attempts')::int, 3)));
   n_reaped := private.reap_dead_runs(p_now);
 
@@ -126,16 +129,16 @@ begin
     end if;
   end loop;
 
-  select count(*), coalesce(bool_or(solo), false) into n_inflight, v_solo_busy from private.refresh_queue where dispatched_at is not null;
-  if not v_solo_busy then
+  select count(*) into n_inflight from private.refresh_queue where dispatched_at is not null;
+  v_idle := n_inflight = 0
+    and not exists (select 1 from public.refresh_runs x where x.status = 'running')
+    and not exists (select 1 from public.refresh_runs x where x.finished_at > p_now - interval '5 seconds' and x.finished_at <= p_now
+                    and x.error is distinct from 'Stopped before finishing (the server ran out of time or CPU). Retried automatically.');
+  if v_idle then
     for q in select * from private.refresh_queue where dispatched_at is null order by queued_at, source_id loop
       exit when n_inflight >= v_max;
-      if q.solo then
-        -- alone, and on a fresh worker: nothing in flight, nothing running, nothing finished in the last 90 seconds
-        continue when n_inflight > 0
-          or exists (select 1 from public.refresh_runs x where x.status = 'running')
-          or exists (select 1 from public.refresh_runs x where x.finished_at > p_now - interval '90 seconds');
-      end if;
+      -- a heavy source goes alone: first in line, it is the whole batch; otherwise it waits for its turn at the front
+      continue when q.solo and n_inflight > 0;
       perform private.call_refresh(q.source_id);
       update private.refresh_queue set dispatched_at = p_now, attempts = attempts + 1 where source_id = q.source_id;
       n_inflight := n_inflight + 1; started := started || q.source_id;
@@ -197,7 +200,7 @@ begin
       'fail:' || r.source_id || ':' || current_date);
   end if;
   perform private.snapshot_pool();
-  -- start the next source in line right away (the every-minute dispatcher is the safety net)
+  -- settle the queue right away; the next batch starts once the worker has shut down (the dispatcher runs every 20 seconds)
   begin perform private.dispatch_refresh(); exception when others then null; end;
 end $$;
 
@@ -342,6 +345,12 @@ begin
       from private.refresh_queue q join public.sources s on s.id = q.source_id), '[]'));
 end $$;
 
+-- the refresh function landed in a worker without enough time left: put the source back in line without using a try
+create or replace function public.refresh_defer(p_source text) returns void
+language sql security definer set search_path = '' as $$
+  update private.refresh_queue set dispatched_at = null, attempts = greatest(attempts - 1, 0) where source_id = p_source
+$$;
+
 -- the refresh function ("all" and "retry_failed" requests) puts sources in the queue instead of running them in one worker
 create or replace function public.refresh_enqueue(p_sources text[], p_reason text default 'schedule') returns jsonb
 language plpgsql security definer set search_path = '' as $$
@@ -354,15 +363,15 @@ end $$;
 
 revoke execute on function private.enqueue_refresh(text[], text, timestamptz), private.reap_dead_runs(timestamptz), private.update_morning_snapshot(timestamptz),
   private.dispatch_refresh(timestamptz), private.enqueue_failed(timestamptz), private.refresh_timeout(),
-  public.queue_refresh_all(), public.refresh_queue_status(), public.refresh_enqueue(text[], text) from public, anon, authenticated;
+  public.queue_refresh_all(), public.refresh_queue_status(), public.refresh_enqueue(text[], text), public.refresh_defer(text) from public, anon, authenticated;
 grant execute on function public.queue_refresh_all(), public.refresh_queue_status() to authenticated;
-grant execute on function public.refresh_enqueue(text[], text) to service_role;
+grant execute on function public.refresh_enqueue(text[], text), public.refresh_defer(text) to service_role;
 
 -- ---------------------------------------------------------------- jobs (Supabase only: pg_cron)
 do $jobs$
 begin
   if exists (select 1 from pg_extension where extname = 'pg_cron') then
-    perform cron.schedule('cutcore-dispatch', '* * * * *', 'select private.dispatch_refresh()');
+    perform cron.schedule('cutcore-dispatch', '20 seconds', 'select private.dispatch_refresh()');
     perform cron.schedule('cutcore-retry', '25 * * * *', 'select public.refresh_enqueue(null, ''retry'')');
     perform cron.schedule('cutcore-cron-cleanup', '45 7 * * *', $c$delete from cron.job_run_details where end_time < now() - interval '14 days'$c$);
   end if;

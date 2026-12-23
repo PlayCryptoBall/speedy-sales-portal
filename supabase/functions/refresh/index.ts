@@ -722,14 +722,26 @@ async function loadTerms(run: Run) {
 }
 
 // ---------------------------------------------------------------- orchestration
+// A worker is stopped 150 seconds after it starts (WallClockTime), whatever it is doing. A request that lands in a
+// worker that is already busy inherits that clock, so each run gets only the time the worker has left.
+const WORKER_BOOT = Date.now();
+const WORKER_WALL_MS = Number(Deno.env.get('WORKER_WALL_MS') || 150000);
+const workerLeftMs = () => WORKER_WALL_MS - (Date.now() - WORKER_BOOT) - 15000;   // 15 s to save the results
+
 async function runSource(source: string, trigger: string, user: string | null, attempt = 1) {
   const { data: src } = await db.from('sources').select('*').eq('id', source).single();
   if (!src || !src.enabled) return { source, skipped: 'disabled or unknown' };
+  if (trigger !== 'manual' && workerLeftMs() < 60000) {
+    // too little time left in this worker: back in line (a fresh worker takes it), without using one of its tries
+    await db.rpc('refresh_defer', { p_source: source });
+    return { source, deferred: true };
+  }
   const { data: runId, error } = await db.rpc('refresh_start_run', { p_source: source, p_trigger: trigger, p_user: user, p_attempt: attempt });
   if (error) throw new Error(error.message);
   const cfg = src.config || {};
-  const run = new Run(runId, source === 'fdot_lettings' ? (cfg.gap_ms ?? 1500) : (cfg.gap_ms ?? 900), cfg.max_requests ?? 160, cfg.time_budget_ms ?? 110000);
-  run.note(`start ${source} (${trigger}, attempt ${attempt})`);
+  const budget = Math.min(cfg.time_budget_ms ?? 110000, Math.max(30000, workerLeftMs()));
+  const run = new Run(runId, source === 'fdot_lettings' ? (cfg.gap_ms ?? 1500) : (cfg.gap_ms ?? 900), cfg.max_requests ?? 160, budget);
+  run.note(`start ${source} (${trigger}, attempt ${attempt}${budget < (cfg.time_budget_ms ?? 110000) ? `, ${Math.round(budget / 1000)} s left in this worker` : ''})`);
   await loadTerms(run);
   let status = 'success', err: string | null = null;
   try {
@@ -783,7 +795,7 @@ async function verifyProjects(ids: string[], user: string | null) {
   if (error) throw new Error(error.message);
   const { data: runId, error: e2 } = await db.rpc('refresh_start_run', { p_source: 'sam_gov', p_trigger: user ? 'manual' : 'schedule', p_user: user, p_attempt: 1 });
   if (e2) throw new Error(e2.message);
-  const run = new Run(runId as number, 700, 120, 140000);
+  const run = new Run(runId as number, 700, 120, Math.min(140000, Math.max(30000, workerLeftMs())));
   run.note(`re-check ${rows?.length || 0} projects against their source`);
   await loadTerms(run);
   const out: any[] = [];
