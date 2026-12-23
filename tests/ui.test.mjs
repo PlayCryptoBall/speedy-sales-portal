@@ -299,7 +299,7 @@ await t('Manager: sources tabs, review queue, refresh start, people and invite',
   await mgr.getByRole('heading', { name: /Waiting for review/ }).waitFor();
   await mgr.getByRole('tab', { name: 'Refresh runs' }).click();
   await mgr.getByRole('button', { name: 'Refresh all now' }).click();
-  assert.match(await toast(mgr, /Refresh started/), /Refresh started/);
+  assert.match(await toast(mgr, /sources queued|already queued/), /run two at a time|already queued/);
   await mgr.goto(BASE + '#/users');
   await mgr.getByRole('button', { name: 'Invite someone' }).click();
   await mgr.fill('[name=full_name]', 'New Rep'); await mgr.fill('[name=email]', 'newrep@ui.test');

@@ -223,15 +223,15 @@
     P.state.cleanup = () => clearTimeout(pollTimer);
   };
   async function loadSources(view) {
-    const [s, d, cov, dups] = await Promise.all([P.rpc('sources_status'), P.rpc('discovery_overview').catch(() => null),
-      P.rpc('coverage_status').catch(() => null), P.rpc('duplicate_candidates').catch(() => [])]);
-    s.discovery = d; s.coverage = cov; s.dups = dups || []; P.state.sources = s;
+    const [s, d, cov, dups, queue] = await Promise.all([P.rpc('sources_status'), P.rpc('discovery_overview').catch(() => null),
+      P.rpc('coverage_status').catch(() => null), P.rpc('duplicate_candidates').catch(() => []), P.rpc('refresh_queue_status').catch(() => null)]);
+    s.discovery = d; s.coverage = cov; s.dups = dups || []; s.queue = queue; P.state.sources = s;
     s.health = Object.fromEntries(((cov && cov.sources) || []).map(h => [h.id, h]));
     if ((P.state.srcTab || 'overview') === 'settings') P.state.terms = await P.rpc('service_terms_list');
     if (P.state.page !== 'sources') return;
     renderSources(view);
     clearTimeout(pollTimer);
-    if (s.runs.some(x => x.status === 'running')) pollTimer = setTimeout(() => P.state.page === 'sources' && !document.querySelector('dialog[open]') && loadSources(view).catch(() => {}), 10000);
+    if (s.runs.some(x => x.status === 'running') || (s.queue && (s.queue.waiting || s.queue.in_flight))) pollTimer = setTimeout(() => P.state.page === 'sources' && !document.querySelector('dialog[open]') && loadSources(view).catch(() => {}), 10000);
   }
   P.act.srcTab = async (el) => {
     P.state.srcTab = el.dataset.tab;
@@ -242,11 +242,12 @@
   const srcName = (id) => P.state.sources.sources.find(x => x.id === id)?.name || id;
   function renderSources(view) {
     const s = P.state.sources, tab = P.state.srcTab || 'overview';
-    const running = s.runs.some(r => r.status === 'running');
+    const running = s.runs.some(r => r.status === 'running'), qw = s.queue?.waiting || 0, qr = s.queue?.in_flight || 0;
     const body = { overview: srcOverview, coverage: srcCoverage, review: srcReview, dups: srcDups, missed: srcMissed, runs: srcRuns, changes: srcChanges, settings: srcSettings }[tab](s);
     view.innerHTML = `${P.pageHead({ title: 'Sources and refreshes', sub: 'Where leads come from, when they were last checked, and what changed.',
         actions: `<button class="btn" data-act="runUpkeep">Run daily upkeep</button><button class="btn primary" data-act="runRefresh" data-source="all">${P.icon('refresh')}Refresh all now</button>` })}
-      ${running ? `<div class="alert info">${P.icon('refresh')}<div class="grow">A refresh is running. This page updates every 10 seconds.</div></div>` : ''}
+      ${qw || qr ? `<div class="alert info">${P.icon('refresh')}<div class="grow">${qr} refreshing now${qw ? `, ${qw} waiting their turn` : ''}. Sources run two at a time so none is cut off. This page updates every 10 seconds.</div></div>`
+        : running ? `<div class="alert info">${P.icon('refresh')}<div class="grow">A refresh is running. This page updates every 10 seconds.</div></div>` : ''}
       ${tabsHtml('srcTab', tab, SRC_TABS.map(([k, l]) => [k, l, k === 'review' ? s.review.length : k === 'dups' ? s.dups.length : null]))}${body}`;
   }
   // Five states that are never confused: working (with or without new records), failed, not checked recently,
@@ -529,8 +530,13 @@
       } });
   };
   P.act.runRefresh = (btn) => P.busy(btn, async () => {
-    await P.fn('refresh', { source: btn.dataset.source });
-    P.toast('Refresh started. Results show here in a few minutes.');
+    if (btn.dataset.source === 'all') {
+      const r = await P.rpc('queue_refresh_all');
+      P.toast(r.queued ? `${r.queued} sources queued. They run two at a time, about 15 minutes for all of them.` : 'Every source is already queued or refreshing.');
+    } else {
+      await P.fn('refresh', { source: btn.dataset.source });
+      P.toast('Refresh started. Results show here in a few minutes.');
+    }
     setTimeout(() => P.state.page === 'sources' && loadSources(document.getElementById('view')).catch(() => {}), 2500);
   }, 'Starting…');
   P.act.runUpkeep = (btn) => P.busy(btn, async () => {

@@ -631,10 +631,15 @@ async function runCountyCases(run: Run, cfg: any, sourceId: string) {
   const groups = [['FOLDERTYPE', 'FOLDERNAME', 'APPLICANT'], ['FOLDERDESCRIPTION', 'ACREAGE', 'PARCELID_STR'], ['PROPOSED_ZONING', 'COMMUNITY_MEETING', 'BCC_MEETING'],
     ['USERNAME', 'USERPHONE', 'EMAILADDRESS', 'REFERENCEFILE']];
   const page = cfg.public_url ?? 'https://fasttrack.ocfl.net/OnlineServices/DevelopmentCases.aspx';
-  const q = async (layer: number, fields: string[]) => {
-    const j = await run.get(`${base}/${layer}/query?where=1%3D1&outFields=FOLDERRSN,${fields.join(',')}&returnGeometry=false&f=json`, 'application/json');
-    if (j?.error) throw new Error(j.error.message || 'query failed');
-    return (j.features || []).map((f: any) => f.attributes) as any[];
+  // The server also fails at random ("Failed to execute query."): a different field each day. A single field is
+  // asked up to three times, with a pause, before it counts as missing.
+  const q = async (layer: number, fields: string[], tries = 1) => {
+    for (let i = 1; ; i++) {
+      const j = await run.get(`${base}/${layer}/query?where=1%3D1&outFields=FOLDERRSN,${fields.join(',')}&returnGeometry=false&f=json`, 'application/json');
+      if (!j?.error) return (j.features || []).map((f: any) => f.attributes) as any[];
+      if (i >= tries) throw new Error(j.error.message || 'query failed');
+      await new Promise(r => setTimeout(r, 1500 * i));
+    }
   };
   let failedFields = 0;
   const notPool: string[] = [];
@@ -645,7 +650,7 @@ async function runCountyCases(run: Run, cfg: any, sourceId: string) {
       try { merge(await q(layer, g)); }
       catch {
         for (const f of g) {
-          try { merge(await q(layer, [f])); }
+          try { merge(await q(layer, [f], 3)); }
           catch (e) { failedFields++; run.note(`layer ${layer}: field ${f} could not be read (${(e as Error).message})`); }
         }
       }
@@ -749,17 +754,6 @@ async function runSource(source: string, trigger: string, user: string | null, a
   run.note(`done: ${status} ${JSON.stringify(run.counts)}`);
   await db.rpc('refresh_finish_run', { p_run: runId, p_status: status, p_counts: run.counts, p_log: run.log, p_error: err });
   return { source, run_id: runId, status, counts: run.counts, error: err };
-}
-
-async function retryFailed() {
-  const { data } = await db.from('sources').select('id, consecutive_failures, last_run_at, last_status')
-    .eq('kind', 'automated').eq('enabled', true).eq('last_status', 'failed').lt('consecutive_failures', 4);
-  const out = [];
-  for (const s of data || []) {
-    if (s.last_run_at && Date.now() - new Date(s.last_run_at).getTime() < 45 * 60000) continue;
-    out.push(await runSource(s.id, 'retry', null, s.consecutive_failures + 1));
-  }
-  return out;
 }
 
 async function authorize(req: Request): Promise<{ ok: boolean; user: string | null; why?: string }> {
@@ -890,16 +884,19 @@ Deno.serve(async (req) => {
     try { return json(await probe(String(body.url || ''), !!body.import, auth.user)); }
     catch (e) { return json({ ok: false, error: (e as Error).message }); }
   }
+  // Many sources in one worker run it out of CPU, which kills every run in it. "all" and "retry_failed" go to the
+  // database queue, which starts sources two at a time, each in its own request.
+  if (source === 'all' || source === 'retry_failed') {
+    const ids = source === 'all'
+      ? ((await db.from('sources').select('id').eq('kind', 'automated').eq('enabled', true).order('id')).data || []).map((r: any) => r.id as string)
+      : null;
+    const { data, error } = await db.rpc('refresh_enqueue', { p_sources: ids, p_reason: source === 'all' ? (auth.user ? 'manual' : 'schedule') : 'retry' });
+    return error ? json({ error: error.message }, 500) : json(data, 202);
+  }
   const work = (async () => {
-    if (source === 'retry_failed') return retryFailed();
     if (source === 'verify') return verifyProjects((body.projects || []).map(String), auth.user);
     if (source === 'maintenance') return db.rpc('daily_maintenance');
-    const list = source === 'all'
-      ? ((await db.from('sources').select('id').eq('kind', 'automated').eq('enabled', true).order('id')).data || []).map((r: any) => r.id as string)
-      : [source];
-    const out = [];
-    for (const s of list) out.push(await runSource(s, trigger, auth.user));
-    return out;
+    return [await runSource(source, trigger, auth.user)];
   })();
   // Answer right away; the run keeps going in the background and its progress shows in Sources and refreshes.
   // @ts-ignore EdgeRuntime is provided by Supabase

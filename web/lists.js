@@ -489,7 +489,8 @@
       if (t.unowned_hot) team.push(`<a href="#/pool?cls=Hot"><b>${t.unowned_hot}</b> Hot unclaimed</a>`);
       const od = (t.overdue_by_person || []).reduce((n, x) => n + x.n, 0);
       if (od) team.push(`<b>${od}</b> team follow-up${od === 1 ? '' : 's'} overdue`);
-      if ((t.failed_sources || []).length) team.push(`<span class="due-hot">${esc(t.failed_sources.join(', '))} did not refresh</span>`);
+      const fs = t.failed_sources || [];
+      if (fs.length) team.push(`<a class="due-hot" href="#/sources">${fs.length > 3 ? `<b>${fs.length}</b> sources` : esc(fs.join(', '))} did not refresh</a>`);
     }
     const ok = sn ? `${sn.sources_ok} of ${sn.sources_total} sources refreshed${sn.verified_at ? ' and verified ' + esc(new Date(sn.verified_at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' })) : ''}` : '';
     const empty = !finds.length && !team.length;

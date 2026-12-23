@@ -69,3 +69,11 @@ Edge function deploys import the file pinned to a commit sha (see the refresh fu
 - Every page title, sign-in screen, export, workbook, search vocabulary note and code identifier uses the new name; the scope column is now `scope_notes`, the scheduler secret `cutcore_cron_secret`, the scheduled jobs `cutcore-retry` and `cutcore-scheduler`.
 - Live data kept (leads, history, notes); only the company name inside them was rewritten.
 - Repository renamed to `cutcore-sales-portal` with a fresh history; the site moved to https://playcryptoball.github.io/cutcore-sales-portal/. Everyone signs in once more.
+
+## Dec 22: refresh queue (every source refreshes, none cut off)
+
+- Cause of the stale sources: the 4:15 AM collection started all 58 sources at once; the server ran them in one worker, which hit its 2-second CPU limit 11 seconds in and was shut down. 41 runs died mid-way and stayed "running", so neither the 5:15 check nor the hourly retry picked them up.
+- Now: sources wait in a queue and start two at a time (heavy ones, the SWFWMD file and FDOT PDFs, alone on an idle server). Each finished run starts the next; a job every minute is the safety net. Runs that stop without reporting are closed after 4 minutes and retried (3 tries). The 5:15 check also retries stuck runs, the 5:30 snapshot waits for the queue (up to an hour), and late successes update the morning snapshot. The hourly retry also queues any source without a success in 26 hours.
+- Managers are told about a failure only once its retries are used up. "Refresh all now" uses the queue; the Sources page shows what is waiting and running.
+- Orange County development cases: the county server fails random fields; each field is now asked up to three times.
+- "No new records" alarms set from each source's real history (SAM.gov 21 days, USAspending 45, Orlando 10, etc.).
